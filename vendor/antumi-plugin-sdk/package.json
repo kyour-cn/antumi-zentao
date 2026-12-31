@@ -1,0 +1,39 @@
+{
+  "name": "@antumi/plugin-sdk",
+  "version": "0.25.0",
+  "description": "Antumi Plugin SDK 0.25.0 with SourceTransitionValues support backported for standalone ZenTao plugin",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/types/plugin-sdk/src/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./page": {
+      "types": "./dist/types/plugin-sdk/src/page-bridge.d.ts",
+      "import": "./dist/page.js"
+    },
+    "./testing": {
+      "types": "./dist/types/plugin-sdk/src/testing.d.ts",
+      "import": "./dist/testing.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p . && tsc -p tsconfig.page.json"
+  }
+}

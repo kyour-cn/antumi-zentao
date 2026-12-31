@@ -6,7 +6,7 @@
 
 本项目以 [flyhero](https://github.com/flyhero) 及上游贡献者开发的 Antumi 禅道插件 `0.6.2` 为基础，提取自 [flyhero/antumi-plugins 的 `plugins/zentao`](https://github.com/flyhero/antumi-plugins/tree/e23b72ef62d964b5cfaf0ca35dc1049cf9015940/plugins/zentao)。上游提交为 `e23b72ef62d964b5cfaf0ca35dc1049cf9015940`。
 
-本项目调整了开发文档、依赖配置和构建流程，并加入账号密码登录和自动续登。项目继续采用 [Apache-2.0](LICENSE)，来源声明见 [NOTICE](NOTICE)，构建产物也附带这些文件及随包依赖的许可证。
+本项目调整了开发文档、依赖配置和构建流程，并加入账号密码登录、自动续登和回写工时输入。项目继续采用 [Apache-2.0](LICENSE)，来源声明见 [NOTICE](NOTICE)，构建产物也附带这些文件及随包依赖的许可证。
 
 ## 在 Antumi 使用
 
@@ -22,7 +22,7 @@
 | 指派给 | 默认 `@me`，也可填禅道账号；留空表示所有人 |
 | 状态范围 | 默认未完成，可改为全部 |
 
-登录时依次输入禅道账号和密码。插件通过 `/tokens` 获取 Token，再调用 `/user` 验证身份，验证通过后由 Antumi 的来源凭据库保存。请求遇到 `401` 时，插件会用保存的账号密码重新获取 Token，并重试该请求一次。续登获得的 Token 用于本次操作。若已保存的 Token 持续失效，后续操作也会自动续登。密码修改后，在 Antumi 中用新密码重新登录。账号密码会发到配置的禅道站点，请使用 HTTPS 地址。
+登录时依次输入禅道账号和密码。插件通过 `/tokens` 获取 Token，再调用 `/user` 验证身份，验证通过后由 Antumi 的来源凭据库保存。请求遇到 `401` 时，插件会用保存的账号密码重新获取 Token，并重试该请求一次。续登获得的 Token 用于本次操作。若已保存的 Token 持续失效，后续操作也会自动续登。密码修改后，在 Antumi 中用新密码重新登录。完成或开始任务缺少工时时，Antumi 会在回写面板请求填写对应工时。账号密码会发到配置的禅道站点，请使用 HTTPS 地址。
 
 已有 Token 凭据和 `ANTUMI_ZENTAO_TOKEN` 仍可使用。要启用自动续登，请退出旧登录，再用账号密码登录。如果默认来源使用了 `ANTUMI_ZENTAO_TOKEN`，需先移除该环境变量。修改 API 地址后会退出登录。
 

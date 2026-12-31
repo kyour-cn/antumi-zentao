@@ -38,7 +38,7 @@ describe('ZenTao writeback', () => {
       status: '未开始', statusCategory: 'todo', statusId: 'wait',
       options: [
         { id: 'start', name: '进行中', action: '开始', category: 'doing', toStatusId: 'doing' },
-        { id: 'finish', name: '已完成', action: '完成', category: 'done', toStatusId: 'done' }
+        { id: 'finish', name: '已完成', action: '完成', category: 'done', toStatusId: 'done', inputs: [{ key: 'currentConsumed', type: 'number', label: '本次消耗工时', translations: { en: { label: 'Hours consumed this time' } } }] }
       ],
       viewer: ann, type: { id: 'task', name: '任务' }
     })
@@ -89,6 +89,23 @@ describe('ZenTao writeback', () => {
     expect(story.fetcher).toHaveBeenCalledTimes(3)
   })
 
+  it('asks for remaining hours only when ZenTao has none, then sends the filled value', async () => {
+    const { fetcher, source: zentao } = source(Response.json({ ...task, left: 0, estimate: 0 }), Response.json({ ...task, left: 0, estimate: 0 }), Response.json({ ...task, left: 0, estimate: 0 }), Response.json({ ...task, status: 'doing' }))
+    const facts = await zentao.transitions?.(settings, credential, 'task-12', signal)
+    expect(facts?.options.find((option) => option.id === 'start')).toMatchObject({ inputs: [{ key: 'left', type: 'number', label: '预计剩余工时' }] })
+    await expect(zentao.transition?.(settings, credential, 'task-12', 'start', signal)).rejects.toThrow('预计剩余工时')
+    await expect(zentao.transition?.(settings, credential, 'task-12', 'start', signal, { values: { left: 2.5 } })).resolves.toEqual({ status: '进行中', statusCategory: 'doing' })
+    expect(body(fetcher.mock.calls[3])).toEqual({ consumed: 0, left: 2.5 })
+  })
+
+  it('asks for consumed hours only when the task has no logged hours', async () => {
+    const { fetcher, source: zentao } = source(Response.json({ ...task, status: 'doing', consumed: 0, realStarted: '2026-11-01T00:00:00Z' }), Response.json({ ...task, status: 'doing', consumed: 0, realStarted: '2026-11-01T00:00:00Z' }), Response.json({ ...task, status: 'done' }))
+    const facts = await zentao.transitions?.(settings, credential, 'task-12', signal)
+    expect(facts?.options.find((option) => option.id === 'finish')).toMatchObject({ inputs: [{ key: 'currentConsumed', type: 'number', label: '本次消耗工时' }] })
+    await expect(zentao.transition?.(settings, credential, 'task-12', 'finish', signal, { values: { currentConsumed: 1.25 } })).resolves.toEqual({ status: '已完成', statusCategory: 'done' })
+    expect(body(fetcher.mock.calls[2])).toMatchObject({ currentConsumed: 1.25 })
+  })
+
   it('rejects an action the status does not allow without calling it', async () => {
     const { fetcher, source: zentao } = source(Response.json({ ...task, status: 'closed' }))
     await expect(zentao.transition?.(settings, credential, 'task-12', 'start', signal)).rejects.toMatchObject({ code: 'request-failed' })
@@ -108,7 +125,7 @@ describe('ZenTao writeback', () => {
     expect(String(failure)).toContain('重新登录')
 
     const refused = source(Response.json({ ...task, status: 'doing' }), Response.json({ error: { currentConsumed: ['<p>总计消耗为0时不能完成任务</p>'] }, token: 'secret-token' }, { status: 400 }))
-    const reason = await refused.source.transition?.(settings, credential, 'task-12', 'finish', signal).catch((error: unknown) => error)
+    const reason = await refused.source.transition?.(settings, credential, 'task-12', 'finish', signal, { values: { currentConsumed: 1 } }).catch((error: unknown) => error)
     expect(reason).toMatchObject({ code: 'request-failed', message: '禅道拒绝了这次操作：总计消耗为0时不能完成任务' })
 
     const missing = source(new Response('secret-token', { status: 404 }))
@@ -126,7 +143,7 @@ describe('ZenTao writeback', () => {
       status: '未开始', statusCategory: 'todo', statusId: 'wait',
       options: [
         { id: 'start', name: '进行中', action: '开始', category: 'doing', toStatusId: 'doing' },
-        { id: 'finish', name: '已完成', action: '完成', category: 'done', toStatusId: 'done' }
+        { id: 'finish', name: '已完成', action: '完成', category: 'done', toStatusId: 'done', inputs: [{ key: 'currentConsumed', type: 'number', label: '本次消耗工时', translations: { en: { label: 'Hours consumed this time' } } }] }
       ],
       viewer: ann, assignees: [ann], reporter: bob, type: { id: 'task', name: '任务' }, scope: { id: '42', name: 'Sprint 12' }
     })

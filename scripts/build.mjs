@@ -31,6 +31,7 @@ async function bundledLicenses(inputs) {
   for (const input of Object.keys(inputs)) {
     const packageDirectory = /^(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+/.exec(input)?.[0]
     if (packageDirectory) packageDirectories.add(packageDirectory)
+    if (input.startsWith('vendor/antumi-plugin-sdk/')) packageDirectories.add('vendor/antumi-plugin-sdk')
   }
   const licenses = await Promise.all([...packageDirectories].sort().map(async (key) => {
     const directory = path.join(root, key)

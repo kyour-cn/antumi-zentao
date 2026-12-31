@@ -1,5 +1,5 @@
 // Adapted from flyhero/antumi-plugins to sign in with saved ZenTao accounts.
-import { SourceError, type SourceCredential, type SourcePlugin, type SourceSettings } from '@antumi/plugin-sdk'
+import { SourceError, type SourceCredential, type SourcePlugin, type SourceSettings, type SourceTransitionRequest } from '@antumi/plugin-sdk'
 import { ZentaoClient, type ItemKind } from './zentao-client.js'
 import { transition, transitions } from './zentao-writeback.js'
 
@@ -100,9 +100,9 @@ export function zentaoSource(
       const [type, id] = item(key)
       return transitions(client(settings, credential, signal), type, id, signal)
     },
-    async transition(settings, credential, key, option, signal) {
+    async transition(settings, credential, key, option, signal, request?: SourceTransitionRequest) {
       const [type, id] = item(key)
-      return transition(client(settings, credential, signal), type, id, option, signal)
+      return transition(client(settings, credential, signal), type, id, option, signal, request)
     }
   }
 }
