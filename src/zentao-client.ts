@@ -1,3 +1,4 @@
+// Adapted from flyhero/antumi-plugins to support password sign-in and token renewal.
 import { z } from 'zod'
 import { commentState, commentPage, SourceComment, type SourceCommentOptions, type SourceCommentPage } from '@antumi/plugin-sdk'
 import { MAX_ISSUE_TITLE_LENGTH, MAX_SNAPSHOT_LENGTH, MAX_SOURCE_IMAGE_BYTES, MAX_TASK_IMAGES, SourceError, type SourceFetchOptions, type SourceIssue, type SourceIssueDetail, type SourceSettings, type SourceUser } from '@antumi/plugin-sdk'
@@ -38,6 +39,7 @@ const ExecutionPage = z.object({
   executions: z.array(z.object({ id: Id, status: z.string().optional(), deleted: Deleted }))
 })
 const Profile = z.object({ profile: z.object({ account: z.string().min(1), realname: z.string().optional() }) })
+const TokenResponse = z.object({ token: z.string().regex(/^[!-~]+$/) })
 export const plural: Record<ItemKind, 'tasks' | 'bugs' | 'stories'> = { task: 'tasks', bug: 'bugs', story: 'stories' }
 export const titles: Record<ItemKind, string> = { task: '任务', bug: 'Bug', story: '需求' }
 // What became of each image of a snapshot: sent along, left for a later fetch, failed on the way,
@@ -155,7 +157,47 @@ function trimFound(found: Map<string, SourceIssue>): void {
 }
 
 export class ZentaoClient {
-  constructor(private readonly base: string, private readonly token: string, private readonly fetchImpl: typeof fetch = fetch) {}
+  private renewal?: Promise<string>
+
+  constructor(
+    private readonly base: string,
+    private token: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly renewToken?: () => Promise<string>
+  ) {}
+
+  static async requestToken(base: string, account: string, password: string, signal: AbortSignal): Promise<string> {
+    const response = await requestResponse(fetch, `${base}/tokens`, signal, {
+      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account, password })
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      if ([400, 401, 403].includes(response.status)) {
+        throw new SourceError('auth-failed', '禅道拒绝登录，请核对账号和密码，并确认账号未被锁定')
+      }
+      throw new SourceError('request-failed', `禅道登录请求失败（HTTP ${response.status}）`)
+    }
+    return parse(TokenResponse, await readJson(response, 64 * 1024)).token
+  }
+
+  private async withToken<T>(request: (token: string) => Promise<T>): Promise<T> {
+    const token = this.token
+    try {
+      return await request(token)
+    } catch (error) {
+      if (!this.renewToken || !(error instanceof SourceError) || error.code !== 'auth-failed') throw error
+      // A client serves one operation. Its concurrent requests share a single renewal.
+      this.renewal ??= this.renewToken().then((fresh) => { this.token = fresh; return fresh })
+      const fresh = await this.renewal
+      if (fresh === token) throw error
+      return request(fresh)
+    }
+  }
+
+  private downloadImage(url: string, signal: AbortSignal): Promise<Uint8Array> {
+    return this.withToken((token) => downloadZentaoImage(url, this.base, token, signal, this.fetchImpl))
+  }
 
   async profile(signal: AbortSignal) {
     return parse(Profile, await this.get('/user', signal)).profile
@@ -356,7 +398,7 @@ export class ZentaoClient {
     for (let at = 0; at < wanted.length && !budget.aborted; at += IMAGE_CONCURRENCY) {
       await Promise.all(wanted.slice(at, at + IMAGE_CONCURRENCY).map(async (image) => {
         try {
-          fetched.set(image.key, await downloadZentaoImage(image.url, this.base, this.token, budget, this.fetchImpl))
+          fetched.set(image.key, await this.downloadImage(image.url, budget))
         } catch (error) {
           signal.throwIfAborted()
           console.error(`[antumi-zentao] image ${image.key} of ${key} not fetched:`, error instanceof Error ? error.message : error)
@@ -407,7 +449,7 @@ export class ZentaoClient {
     const image = this.commentsOf(row, summary(kind, row, this.base).url)?.find((comment) => comment.id === match[1])?.images?.find((candidate) => candidate.id === imageId)
     const url = image ? imageUrl(match[2] ?? '', this.base) : null
     if (!image || !url) throw new SourceError('not-found', '禅道评论里已没有这张图片')
-    const bytes = await downloadZentaoImage(url, this.base, this.token, signal, this.fetchImpl)
+    const bytes = await this.downloadImage(url, signal)
     return { name: imageName(image.name, bytes), bytes }
   }
 
@@ -422,25 +464,19 @@ export class ZentaoClient {
     return this.request(path, signal)
   }
 
+  private request(path: string, signal: AbortSignal, write?: { body: Record<string, unknown>; forbidden: string }): Promise<unknown> {
+    return this.withToken((token) => this.requestWithToken(path, signal, token, write))
+  }
+
   // A write is a POST with a JSON body; its 400 and 403 answers carry ZenTao's reason.
-  private async request(path: string, signal: AbortSignal, write?: { body: Record<string, unknown>; forbidden: string }): Promise<unknown> {
-    let response: Response
-    try {
-      response = await this.fetchImpl(`${this.base}${path}`, {
-        ...(write ? { method: 'POST', body: JSON.stringify(write.body) } : {}),
-        headers: { Token: this.token, Accept: 'application/json', ...(write ? { 'Content-Type': 'application/json' } : {}) }, redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)])
-      })
-    } catch {
-      if (signal.aborted) {
-        if (signal.reason instanceof SourceError) throw signal.reason
-        throw new SourceError('request-failed', '插件调用已取消')
-      }
-      throw new SourceError('request-failed', '无法连接禅道，请检查 API 地址和网络')
-    }
+  private async requestWithToken(path: string, signal: AbortSignal, token: string, write?: { body: Record<string, unknown>; forbidden: string }): Promise<unknown> {
+    const response = await requestResponse(this.fetchImpl, `${this.base}${path}`, signal, {
+      ...(write ? { method: 'POST', body: JSON.stringify(write.body) } : {}),
+      headers: { Token: token, Accept: 'application/json', ...(write ? { 'Content-Type': 'application/json' } : {}) }
+    })
     if (write && response.status === 403) {
       await response.body?.cancel()
-      throw new SourceError('forbidden', `禅道账号没有「${write.forbidden}」权限，请在禅道为账号开通，或换用有该权限的账号获取 Token 后重新登录`)
+      throw new SourceError('forbidden', `禅道账号没有「${write.forbidden}」权限，请在禅道为账号开通，或换用有该权限的账号重新登录`)
     }
     if (write && response.status === 400) {
       const reason = await readJson(response, 64 * 1024).then(reasonText, () => '')
@@ -458,6 +494,18 @@ export class ZentaoClient {
       throw new SourceError('request-failed', write ? `禅道拒绝了这次操作${reasonText(data)}` : '禅道未能完成请求，请检查账号权限和 API 地址')
     }
     return data
+  }
+}
+
+async function requestResponse(fetchImpl: typeof fetch, url: string, signal: AbortSignal, init: RequestInit): Promise<Response> {
+  try {
+    return await fetchImpl(url, { ...init, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) })
+  } catch {
+    if (signal.aborted) {
+      if (signal.reason instanceof SourceError) throw signal.reason
+      throw new SourceError('request-failed', '插件调用已取消')
+    }
+    throw new SourceError('request-failed', '无法连接禅道，请检查 API 地址和网络')
   }
 }
 

@@ -1,6 +1,6 @@
 {
   "id": "antumi.zentao",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "name": "禅道",
   "description": "同步禅道的任务、Bug 和需求（RESTful API v1）。",
   "translations": {

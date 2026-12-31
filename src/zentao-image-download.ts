@@ -1,3 +1,4 @@
+// Adapted from flyhero/antumi-plugins to scope token renewal to the ZenTao origin.
 import { MAX_ATTACHMENT_BYTES, SourceError } from '@antumi/plugin-sdk'
 import { rasterType } from './zentao-images.js'
 
@@ -55,7 +56,7 @@ export async function downloadZentaoImage(start: string, apiBase: string, token:
     }
     if (!response.ok) {
       await response.body?.cancel()
-      const code = response.status === 404 ? 'not-found' : response.status === 401 ? 'auth-failed' : response.status === 403 ? 'forbidden' : 'request-failed'
+      const code = response.status === 404 ? 'not-found' : response.status === 401 && url.origin === site.origin ? 'auth-failed' : response.status === 403 ? 'forbidden' : 'request-failed'
       throw new SourceError(code, `禅道图片下载失败（HTTP ${response.status}）`)
     }
     // A file the account may not see comes back as a JSON or HTML page, not as the file.

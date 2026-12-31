@@ -1,15 +1,11 @@
-import { SourceError, type SourceCredential, type SourcePlugin } from '@antumi/plugin-sdk'
+// Adapted from flyhero/antumi-plugins to sign in with saved ZenTao accounts.
+import { SourceError, type SourceCredential, type SourcePlugin, type SourceSettings } from '@antumi/plugin-sdk'
 import { ZentaoClient, type ItemKind } from './zentao-client.js'
 import { transition, transitions } from './zentao-writeback.js'
 
 function kind(value: string | undefined): ItemKind {
   if (value === 'task' || value === 'bug' || value === 'story') return value
   throw new SourceError('invalid-settings', '不支持的禅道事项类型')
-}
-
-function token(credential: SourceCredential): string {
-  if (credential.kind !== 'token' || !credential.payload.token) throw new SourceError('not-configured', '请先登录禅道')
-  return credential.payload.token
 }
 
 function item(key: string): [ItemKind, string] {
@@ -27,7 +23,19 @@ export function normalizeApiBase(value: string): string {
   return url.href.replace(/\/$/, '')
 }
 
-export function zentaoSource(connect = (base: string, key: string) => new ZentaoClient(base, key)): SourcePlugin {
+export function zentaoSource(
+  connect = (base: string, key: string, renewToken?: () => Promise<string>) => new ZentaoClient(base, key, fetch, renewToken)
+): SourcePlugin {
+  function client(settings: SourceSettings, credential: SourceCredential, signal: AbortSignal): ZentaoClient {
+    const base = normalizeApiBase(settings.apiBase ?? '')
+    const { token, account, password, apiBase } = credential.payload
+    if (credential.kind === 'token' && token) return connect(base, token)
+    if (credential.kind === 'password' && token && account && password && apiBase === base) {
+      return connect(base, token, () => ZentaoClient.requestToken(base, account, password, signal))
+    }
+    throw new SourceError('not-configured', '请在当前禅道站点重新登录')
+  }
+
   return {
     id: 'zentao',
     normalizeSettings(values) {
@@ -52,39 +60,49 @@ export function zentaoSource(connect = (base: string, key: string) => new Zentao
     async login(session, settings, signal) {
       const base = normalizeApiBase(settings.apiBase ?? '')
       let error: string | undefined
+      let account: string | undefined
       for (let attempt = 0; attempt < 3; attempt++) {
-        const key = (await session.prompt({ kind: 'secret', label: '禅道 REST API Token', hint: '填写该禅道站点的 RESTful API v1 Token；过期后重新登录。', error, translations: { en: { label: 'ZenTao REST API token', hint: 'RESTful API v1 token for this site. Sign in again when it expires.' } } })).trim()
-        if (!key) { error = 'Token 不能为空'; continue }
+        account = (await session.prompt({
+          kind: 'text', label: '禅道账号', translations: { en: { label: 'ZenTao account' } }, defaultValue: account, error
+        })).trim()
+        if (!account) { error = '禅道账号不能为空'; continue }
+        const password = await session.prompt({
+          kind: 'secret', label: '禅道密码', translations: { en: { label: 'ZenTao password' } },
+          hint: 'Antumi 会保存此密码，用于登录失效时自动重新登录。'
+        })
+        if (!password) { error = '禅道密码不能为空'; continue }
         try {
-          const profile = await connect(base, key).profile(signal)
-          return { credential: { kind: 'token', payload: { token: key } }, account: profile.realname ? `${profile.realname} (${profile.account})` : profile.account }
+          const token = await ZentaoClient.requestToken(base, account, password, signal)
+          const profile = await connect(base, token).profile(signal)
+          const display = profile.realname ? `${profile.realname} (${profile.account})` : profile.account
+          return { credential: { kind: 'password', payload: { account, password, token, apiBase: base } }, account: display.slice(0, 200) }
         } catch (failure) {
           if (!(failure instanceof SourceError) || failure.code !== 'auth-failed' || attempt === 2) throw failure
-          error = 'Token 无效或已过期，请重新输入'
+          error = failure.message
         }
       }
-      throw new SourceError('auth-failed', '禅道登录失败')
+      throw new SourceError('auth-failed', error ?? '禅道登录失败')
     },
     comments(settings, credential, key, signal, options) {
       const [type, id] = item(key)
-      return connect(normalizeApiBase(settings.apiBase ?? ''), token(credential)).commentChanges(type, id, signal, options)
+      return client(settings, credential, signal).commentChanges(type, id, signal, options)
     },
-    list: (settings, credential, signal) => connect(normalizeApiBase(settings.apiBase ?? ''), token(credential)).list(kind(settings.kind), settings, signal),
+    list: (settings, credential, signal) => client(settings, credential, signal).list(kind(settings.kind), settings, signal),
     fetch(settings, credential, key, signal, options) {
       const [type, id] = item(key)
-      return connect(normalizeApiBase(settings.apiBase ?? ''), token(credential)).issue(type, id, signal, options)
+      return client(settings, credential, signal).issue(type, id, signal, options)
     },
     image(settings, credential, key, id, signal) {
       const [type, itemId] = item(key)
-      return connect(normalizeApiBase(settings.apiBase ?? ''), token(credential)).commentImage(type, itemId, id, signal)
+      return client(settings, credential, signal).commentImage(type, itemId, id, signal)
     },
     async transitions(settings, credential, key, signal) {
       const [type, id] = item(key)
-      return transitions(connect(normalizeApiBase(settings.apiBase ?? ''), token(credential)), type, id, signal)
+      return transitions(client(settings, credential, signal), type, id, signal)
     },
     async transition(settings, credential, key, option, signal) {
       const [type, id] = item(key)
-      return transition(connect(normalizeApiBase(settings.apiBase ?? ''), token(credential)), type, id, option, signal)
+      return transition(client(settings, credential, signal), type, id, option, signal)
     }
   }
 }

@@ -6,11 +6,11 @@
 
 本项目以 [flyhero](https://github.com/flyhero) 及上游贡献者开发的 Antumi 禅道插件 `0.6.2` 为基础，提取自 [flyhero/antumi-plugins 的 `plugins/zentao`](https://github.com/flyhero/antumi-plugins/tree/e23b72ef62d964b5cfaf0ca35dc1049cf9015940/plugins/zentao)。上游提交为 `e23b72ef62d964b5cfaf0ca35dc1049cf9015940`。
 
-本项目调整了本 README、依赖配置和构建流程，以支持独立开发。项目继续采用 [Apache-2.0](LICENSE)，来源声明见 [NOTICE](NOTICE)，构建产物也附带这些文件及随包依赖的许可证。
+本项目调整了开发文档、依赖配置和构建流程，并加入账号密码登录和自动续登。项目继续采用 [Apache-2.0](LICENSE)，来源声明见 [NOTICE](NOTICE)，构建产物也附带这些文件及随包依赖的许可证。
 
 ## 在 Antumi 使用
 
-本地构建后，在「设置 → 插件」安装 `dist/antumi-plugin-zentao-0.6.2.zip` 或 `dist/plugin/`。本项目沿用上游插件 ID `antumi.zentao` 和来源 ID `zentao`，安装时对应同一个插件身份。
+本地构建后，在「设置 → 插件」安装 `dist/antumi-plugin-zentao-0.6.3.zip` 或 `dist/plugin/`。本项目沿用上游插件 ID `antumi.zentao` 和来源 ID `zentao`，安装时对应同一个插件身份。
 
 在「设置 → 集成 → 禅道」填写：
 
@@ -22,7 +22,9 @@
 | 指派给 | 默认 `@me`，也可填禅道账号；留空表示所有人 |
 | 状态范围 | 默认未完成，可改为全部 |
 
-登录时填写该站点的 REST API Token，插件调用 `/user` 验证后才保存。Token 过期需要重新登录；修改 API 地址后会自动退出登录。也可用 `ANTUMI_ZENTAO_TOKEN` 配置凭据。
+登录时依次输入禅道账号和密码。插件通过 `/tokens` 获取 Token，再调用 `/user` 验证身份，验证通过后由 Antumi 的来源凭据库保存。请求遇到 `401` 时，插件会用保存的账号密码重新获取 Token，并重试该请求一次。续登获得的 Token 用于本次操作。若已保存的 Token 持续失效，后续操作也会自动续登。密码修改后，在 Antumi 中用新密码重新登录。账号密码会发到配置的禅道站点，请使用 HTTPS 地址。
+
+已有 Token 凭据和 `ANTUMI_ZENTAO_TOKEN` 仍可使用。要启用自动续登，请退出旧登录，再用账号密码登录。如果默认来源使用了 `ANTUMI_ZENTAO_TOKEN`，需先移除该环境变量。修改 API 地址后会退出登录。
 
 事项使用 `task-123`、`bug-123`、`story-123` 三种编号，避免不同类型的数字 ID 冲突；状态按禅道中文界面的名称显示（如「进行中」「已解决」）。原文中的 HTML 描述转换为 Markdown，保留需求验收标准；详情接口返回 actions 时提取其中最近 20 条评论，未返回时不额外抓取网页评论。
 
@@ -46,7 +48,7 @@
 
 **不能写评论**：RESTful API v1 没有发表评论的接口，所以插件只回写状态，Antumi 里不出现「写评论」，规则里的总结评论也会跳过。
 
-写入以登录 Token 所属账号的身份进行，账号要在禅道权限分组里有对应动作的权限（如「任务 → 开始、完成」「Bug → 解决、关闭」）。只读账号的 Token 照常同步，写入时报「没有权限」并写明缺哪一项，开通后或换有权限的账号重新登录即可。
+写入以登录账号的身份进行，账号要在禅道权限分组里有对应动作的权限（如「任务 → 开始、完成」「Bug → 解决、关闭」）。只读账号照常同步，写入时报「没有权限」并写明缺哪一项，开通后或换有权限的账号重新登录即可。
 
 限制：不替你填工时。完成任务只报本次消耗 0，从没记过工时的任务会被禅道拒绝，需到禅道里完成；开始、继续、激活沿用任务的预计剩余（没有就用最初预计），两者都为 0 时不操作。取消任务没有 v1 接口，不提供。多人任务等禅道额外校验的情况以禅道的提示为准。
 
@@ -59,12 +61,13 @@ npm ci
 npm run check
 ```
 
-`npm run check` 依次执行类型检查、模拟禅道 API 测试和构建。也可单独运行 `npm run build`，生成 `dist/plugin/` 和 `dist/antumi-plugin-zentao-0.6.2.zip`，两种产物均已打包运行时依赖。
+`npm run check` 依次执行类型检查、模拟禅道 API 测试和构建。也可单独运行 `npm run build`，生成 `dist/plugin/` 和 `dist/antumi-plugin-zentao-0.6.3.zip`，两种产物均已打包运行时依赖。
 
-API 地址字段带 `bindsCredential: true`；接口请求禁止跟随 HTTP 重定向，防止 Token 被发到其他站点。图片只从 API 地址所在站点、部署目录之内下载，Token 只发给该站点；跳转到别处时不带 Token，且 https 站点只接受 https 跳转。stdout 专供 SDK 使用，日志写 stderr；不记录 Token 或完整敏感响应。
+API 地址字段带 `bindsCredential: true`；接口请求禁止跟随 HTTP 重定向，防止账号密码或 Token 被发到其他站点。图片只从 API 地址所在站点、部署目录之内下载，Token 只发给该站点；跳转到别处时不带 Token，且 https 站点只接受 https 跳转。stdout 专供 SDK 使用，日志写 stderr；不记录密码、Token 或完整敏感响应。
 
 ## API 依据
 
+- [获取 Token](https://www.zentao.net/book/api/664.html)
 - [我的个人信息](https://www.zentao.net/book/api/665.html)
 - [执行任务列表](https://www.zentao.net/book/api/715.html)
 - [任务详情](https://www.zentao.net/book/api/717.html)

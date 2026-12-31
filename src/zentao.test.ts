@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+// Adapted from flyhero/antumi-plugins with password sign-in regression tests.
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ZentaoClient } from './zentao-client.js'
 import { normalizeApiBase, zentaoSource } from './zentao-source.js'
 
@@ -20,12 +21,94 @@ describe('ZenTao source', () => {
     expect(() => source.normalizeKey?.('12')).toThrow()
   })
 
-  it('validates a token against the configured site before saving it', async () => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ profile: { account: 'ann', realname: 'Ann' } }))
-    const source = zentaoSource((url, key) => new ZentaoClient(url, key, fetcher))
-    const result = await source.login({ prompt: async () => ' token ', notify: () => {} }, { apiBase: base }, signal)
-    expect(result).toEqual({ credential: { kind: 'token', payload: { token: 'token' } }, account: 'Ann (ann)' })
-    expect(fetcher.mock.calls[0]).toMatchObject([`${base}/user`, { headers: { Token: 'token' }, redirect: 'error' }])
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('validates a password against the configured site before saving the credential', async () => {
+    const password = ' exact password '
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ token: 'token' }, { status: 201 }))
+      .mockResolvedValueOnce(Response.json({ profile: { account: 'ann', realname: 'Ann' } }))
+    vi.stubGlobal('fetch', fetcher)
+    const prompt = vi.fn().mockResolvedValueOnce(' ann ').mockResolvedValueOnce(password)
+    const result = await zentaoSource().login({ prompt, notify: () => {} }, { apiBase: `${base}/` }, signal)
+    expect(prompt.mock.calls.map(([question]) => question.kind)).toEqual(['text', 'secret'])
+    expect(result).toEqual({ credential: { kind: 'password', payload: { account: 'ann', password, token: 'token', apiBase: base } }, account: 'Ann (ann)' })
+    expect(fetcher.mock.calls[0]).toMatchObject([`${base}/tokens`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error', body: JSON.stringify({ account: 'ann', password })
+    }])
+    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).has('Token')).toBe(false)
+    expect(fetcher.mock.calls[1]).toMatchObject([`${base}/user`, { headers: { Token: 'token' }, redirect: 'error' }])
+  })
+
+  const credential = { kind: 'password', payload: { apiBase: base, account: 'ann', password: 'saved-password', token: 'stored-token' } }
+  const settings = { apiBase: base, kind: 'task', scopeId: '42', assignee: '@me' }
+
+  it('shares one re-login when concurrent reads reject the stored token', async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      if (url === `${base}/tokens`) return Response.json({ token: 'fresh-token' }, { status: 201 })
+      if (new Headers(init?.headers).get('Token') === 'stored-token') return new Response(null, { status: 401 })
+      if (url === `${base}/user`) return Response.json({ profile: { account: 'ann' } })
+      return Response.json(row)
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const result = await zentaoSource().transitions?.(settings, credential, 'task-12', signal)
+    expect(result?.viewer).toEqual({ id: 'ann', name: 'ann' })
+    const logins = fetcher.mock.calls.filter(([url]) => url === `${base}/tokens`)
+    expect(logins).toHaveLength(1)
+    expect(JSON.parse(String(logins[0]?.[1]?.body))).toEqual({ account: 'ann', password: 'saved-password' })
+    expect(fetcher.mock.calls.filter(([, init]) => new Headers(init?.headers).get('Token') === 'fresh-token')).toHaveLength(2)
+  })
+
+  it('retries the refused write request with the renewed token', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ...row, status: 'wait', left: 3 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ token: 'fresh-token' }, { status: 201 }))
+      .mockResolvedValueOnce(Response.json(row))
+    vi.stubGlobal('fetch', fetcher)
+    await expect(zentaoSource().transition?.(settings, credential, 'task-12', 'start', signal)).resolves.toEqual({ status: '进行中', statusCategory: 'doing' })
+    const requests = fetcher.mock.calls.map(([url, init]) => [url, new Headers(init?.headers).get('Token')])
+    expect(requests).toEqual([
+      [`${base}/tasks/12`, 'stored-token'], [`${base}/tasks/12/start`, 'stored-token'],
+      [`${base}/tokens`, null], [`${base}/tasks/12/start`, 'fresh-token']
+    ])
+    expect(fetcher.mock.calls[3]?.[1]?.body).toBe(fetcher.mock.calls[1]?.[1]?.body)
+  })
+
+  it('rejects credentials for another deployment before any network requests', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', fetcher)
+    await expect(zentaoSource().transitions?.({ ...settings, apiBase: base.replace('/zentao/', '/other/') }, credential, 'task-12', signal))
+      .rejects.toMatchObject({ code: 'not-configured' })
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a refused saved password without echoing the response or retrying the login', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ error: 'saved-password' }, { status: 400 }))
+    vi.stubGlobal('fetch', fetcher)
+    const error = await zentaoSource().list(settings, credential, signal).catch((error: unknown) => error)
+    expect(error).toMatchObject({ code: 'auth-failed', message: expect.stringContaining('核对账号和密码') })
+    expect(String(error)).not.toContain('saved-password')
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('never sends the saved password for a normal request or a forbidden response', async () => {
+    const response = { page: 1, limit: 100, total: 1, bugs: [row] }
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(response))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    vi.stubGlobal('fetch', fetcher)
+    const source = zentaoSource()
+    const query = { ...settings, kind: 'bug', assignee: '' }
+    await expect(source.list(query, credential, signal)).resolves.toMatchObject([{ key: 'bug-12' }])
+    await expect(source.list(query, credential, signal)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(fetcher.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, new Headers(init?.headers).get('Token'), init?.body])).toEqual([
+      ['/zentao/api.php/v1/products/42/bugs', 'stored-token', undefined],
+      ['/zentao/api.php/v1/products/42/bugs', 'stored-token', undefined]
+    ])
   })
 
   it('asks ZenTao for my tasks instead of paging the whole execution', async () => {
