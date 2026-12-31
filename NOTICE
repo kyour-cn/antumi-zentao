@@ -1,0 +1,9 @@
+Antumi 禅道插件
+
+原作者：flyhero（https://github.com/flyhero）及上游贡献者
+上游项目：https://github.com/flyhero/antumi-plugins
+来源版本：0.6.2（plugins/zentao）
+来源提交：e23b72ef62d964b5cfaf0ca35dc1049cf9015940
+
+本项目从上游独立提取，调整了开发文档、依赖锁定和构建打包流程。
+依据 Apache License, Version 2.0 分发，全文见 LICENSE。
